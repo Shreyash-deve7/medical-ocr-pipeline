@@ -167,12 +167,19 @@ def process_report_automatic(report_id: str, max_retries: int = 3, doc_type_hint
 
 
 # ── unified pipeline entrypoint (POST /api/pipeline/run) ──────────────────────
-def run_pipeline(content: bytes, evaluate: bool = False, summary: bool = False,
-                 use_graph: bool = True, report_id: str | None = None) -> PipelineResult:
+def run_pipeline(content: bytes, doc_type: str, evaluate: bool = False,
+                 summary: bool = False, use_graph: bool = True,
+                 report_id: str | None = None) -> PipelineResult:
     """Run the full MedVault OCR pipeline over raw image bytes.
 
     Returns a ``PipelineResult`` exposing ``.to_dict()`` so the endpoint in
     ``routes/pipeline_routes.py`` keeps working unchanged.
+
+    ``doc_type`` is REQUIRED and has no default. ML auto-classification is
+    disabled by design — the caller states the document type, the model never
+    guesses it. Accepted values are the ones ``AutoOCRProvider._normalise_hint``
+    actually routes: ``printed``, ``table``/``tabular``, ``handwritten``.
+    An empty value raises ``ValueError`` rather than falling back to a guess.
 
     Heavy OCR / LLM paths stay behind the offline agents (the same ones monkeypatched
     via ``ocr_router_agent.AGENT_FACTORIES`` in tests), so the default path is
@@ -188,16 +195,27 @@ def run_pipeline(content: bytes, evaluate: bool = False, summary: bool = False,
     ``status='done'`` is present, it is reused and the expensive OCR step is
     skipped — making the doctor's "Run Pipeline" near-instant. OCR is only
     re-run when the stored text is missing/empty/failed.
+
+    Raises:
+        ValueError: ``doc_type`` is missing/blank.
+        Exception: whatever the OCR layer raises — OCR failures propagate
+            instead of being logged away into a blank result.
     """
     import tempfile
     from pathlib import Path
+
+    doc_type_hint = (doc_type or "").strip()
+    if not doc_type_hint:
+        raise ValueError(
+            "doc_type is required (auto-classification is intentionally disabled)"
+        )
 
     suffix = ".png"
     tmp = Path(tempfile.gettempdir()) / f"medvault_run_{int(time.time()*1000)}{suffix}"
     tmp.write_bytes(content)
 
     try:
-        doc_type = "printed"
+        doc_type = doc_type_hint
         ocr_text = ""
         ocr_engine = "AutoOCRProvider"
         structured: list[dict] = []
@@ -231,21 +249,30 @@ def run_pipeline(content: bytes, evaluate: bool = False, summary: bool = False,
         # ── Run OCR only when we don't have stored text ───────────────────
         if not reused:
             from services.ocr_service import AutoOCRProvider
-            ocr = AutoOCRProvider()
+            ocr = AutoOCRProvider(doc_type_hint=doc_type_hint)
+            # OCR failures propagate. Swallowing them here produced a 200 with
+            # an empty report, which reads as "this document has no text"
+            # rather than "OCR never ran" — the caller could not tell the
+            # difference. Log for the server operator, then re-raise so the
+            # endpoint can turn it into a real error response.
             try:
-                ocr_text = ocr.extract_text(str(tmp), "image")
-                doc_type = getattr(ocr, "last_doc_type", "printed")
+                ocr_text = ocr.extract_text(str(tmp), "image", doc_type_hint=doc_type_hint)
+                doc_type = getattr(ocr, "last_doc_type", doc_type_hint)
                 ocr_engine = type(ocr.last_provider).__name__ if getattr(ocr, "last_provider", None) else ocr_engine
-            except Exception as e:  # noqa: BLE001 - surface as a result, don't crash the endpoint
-                logger.warning("run_pipeline: OCR failed: {}", e)
+            except Exception as e:
+                logger.error("run_pipeline: OCR failed for doc_type={}: {}", doc_type_hint, e)
+                raise
 
             # Reuse the existing agentic DAG when present (full preprocess->classify->
             # OCR->extract->validate->diagnose->[summary]->[evaluate] flow).
             try:
                 if hasattr(ocr, "extract_structured"):
-                    structured = ocr.extract_structured(str(tmp), "image") or []
-            except Exception as e:  # noqa: BLE001
-                logger.warning("run_pipeline: structured OCR failed: {}", e)
+                    structured = ocr.extract_structured(str(tmp), "image",
+                                                        doc_type_hint=doc_type_hint) or []
+            except Exception as e:
+                logger.error("run_pipeline: structured OCR failed for doc_type={}: {}",
+                             doc_type_hint, e)
+                raise
 
         analysis: Optional[str] = None
         if (evaluate or summary) and ocr_text:
