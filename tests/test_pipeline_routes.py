@@ -70,7 +70,8 @@ def _png_bytes():
 
 def test_pipeline_run_returns_valid_result(client):
     r = client.post("/api/pipeline/run",
-                    files={"file": ("doc.png", _png_bytes(), "image/png")})
+                    files={"file": ("doc.png", _png_bytes(), "image/png")},
+                    data={"doc_type": "printed"})
     assert r.status_code == 200
     body = r.json()
     for key in ("preprocessing", "classification", "lab_report", "diagnosis", "metadata"):
@@ -82,7 +83,7 @@ def test_pipeline_run_returns_valid_result(client):
 def test_pipeline_run_with_summary_and_evaluate(client):
     r = client.post("/api/pipeline/run",
                     files={"file": ("doc.png", _png_bytes(), "image/png")},
-                    data={"summary": "true", "evaluate": "true"})
+                    data={"doc_type": "printed", "summary": "true", "evaluate": "true"})
     assert r.status_code == 200
     body = r.json()
     assert "summary" in body
@@ -94,19 +95,23 @@ def test_pipeline_run_with_summary_and_evaluate(client):
 def test_pipeline_run_use_graph_false(client):
     r = client.post("/api/pipeline/run",
                     files={"file": ("doc.png", _png_bytes(), "image/png")},
-                    data={"use_graph": "false"})
+                    data={"doc_type": "printed", "use_graph": "false"})
     assert r.status_code == 200
     assert r.json()["metadata"]["use_graph"] is False
 
 
 def test_pipeline_run_rejects_empty_file(client):
+    # doc_type is supplied so this exercises the empty-file check rather than
+    # tripping the required-doc_type check first.
     r = client.post("/api/pipeline/run",
-                    files={"file": ("doc.png", b"", "image/png")})
+                    files={"file": ("doc.png", b"", "image/png")},
+                    data={"doc_type": "printed"})
     assert r.status_code == 400
 
 
 def test_pipeline_run_rejects_missing_file(client):
-    r = client.post("/api/pipeline/run", data={})
+    # As above: with doc_type present, the missing file is what gets rejected.
+    r = client.post("/api/pipeline/run", data={"doc_type": "printed"})
     # FastAPI rejects a missing required UploadFile with 422.
     assert r.status_code in (400, 422)
 

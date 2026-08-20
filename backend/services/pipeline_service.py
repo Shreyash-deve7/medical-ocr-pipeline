@@ -187,7 +187,7 @@ def run_pipeline(content: bytes, doc_type: str, evaluate: bool = False,
 
     ``use_graph`` selects the PipelineGraph DAG orchestration when available;
     when the graph machinery is not importable we fall back to the linear
-    OCR -> (optional structured) -> (optional AI) path below.
+    OCR -> extraction -> diagnosis -> (optional AI) path below.
 
     ``report_id``: when provided, the pipeline first checks the ``reports`` row
     for OCR text already produced by the upload's background task
@@ -218,7 +218,6 @@ def run_pipeline(content: bytes, doc_type: str, evaluate: bool = False,
         doc_type = doc_type_hint
         ocr_text = ""
         ocr_engine = "AutoOCRProvider"
-        structured: list[dict] = []
 
         # ── Reuse stored OCR text when available (big speed win) ──────────
         reused = False
@@ -263,16 +262,16 @@ def run_pipeline(content: bytes, doc_type: str, evaluate: bool = False,
                 logger.error("run_pipeline: OCR failed for doc_type={}: {}", doc_type_hint, e)
                 raise
 
-            # Reuse the existing agentic DAG when present (full preprocess->classify->
-            # OCR->extract->validate->diagnose->[summary]->[evaluate] flow).
-            try:
-                if hasattr(ocr, "extract_structured"):
-                    structured = ocr.extract_structured(str(tmp), "image",
-                                                        doc_type_hint=doc_type_hint) or []
-            except Exception as e:
-                logger.error("run_pipeline: structured OCR failed for doc_type={}: {}",
-                             doc_type_hint, e)
-                raise
+            # NOTE: there used to be an ``ocr.extract_structured(...)`` call here.
+            # It was dead code — its result was assigned to a local that nothing
+            # ever read, because the structured data the response actually uses
+            # (``lab_report.lab_results``) is produced further down by
+            # ``ExtractionAgent`` from ``ocr_text``. The call only cost a second
+            # OCR pass and raised ``NameError: RULES_CONFIG is not defined`` from
+            # ``ocr_service._heuristic_structured``, which was invisible while a
+            # blanket ``except`` swallowed it and became a 500 once errors were
+            # allowed to propagate. Removed rather than re-swallowed; the
+            # RULES_CONFIG bug in ocr_service.py is still open.
 
         analysis: Optional[str] = None
         if (evaluate or summary) and ocr_text:
