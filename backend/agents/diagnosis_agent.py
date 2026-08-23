@@ -41,6 +41,10 @@ from schemas import (
 # Flags that indicate a value is outside normal limits.
 _ABNORMAL_FLAGS = {"HIGH", "LOW", "CRITICAL_HIGH", "CRITICAL_LOW"}
 _CRITICAL_FLAGS = {"CRITICAL_HIGH", "CRITICAL_LOW"}
+# Flags that mean the value was actually compared against a reference range.
+# Anything else (UNKNOWN) was extracted but never evaluated, and must not be
+# counted towards a "normal" verdict.
+_ASSESSED_FLAGS = _ABNORMAL_FLAGS | {"NORMAL"}
 
 # Follow-up suggestions keyed by clinical-pattern name.
 _PATTERN_FOLLOWUP = {
@@ -183,11 +187,20 @@ class DiagnosisAgent:
                 val = f"{lr.value} {unit}".strip()
                 urgent.append(f"{lr.test_name} {val} ({lr.flag})")
 
+        # "Nothing was assessed" is NOT the same as "everything is normal" and
+        # must never be reported as such. Two ways nothing gets assessed: no
+        # values were extracted at all, or values were extracted but none could
+        # be compared against a reference range (flag UNKNOWN).
+        assessed = sum(1 for lr in lab_report.lab_results
+                       if lr.flag in _ASSESSED_FLAGS)
+        unevaluated = len(lab_report.lab_results) - assessed
+
         patterns = [
             ClinicalPattern(**p) for p in match_clinical_patterns(abnormal_keys)
         ]
-        followup = self._build_followup(patterns)
-        summary = self._build_summary(patterns, urgent, abnormal)
+        followup = self._build_followup(patterns, assessed=assessed)
+        summary = self._build_summary(patterns, urgent, abnormal,
+                                      assessed=assessed, unevaluated=unevaluated)
 
         return DiagnosisResult(
             clinical_patterns=patterns,
@@ -199,8 +212,18 @@ class DiagnosisAgent:
         )
 
     @staticmethod
-    def _build_followup(patterns: List[ClinicalPattern]) -> List[str]:
-        """Collect de-duplicated follow-up suggestions from matched patterns."""
+    def _build_followup(patterns: List[ClinicalPattern],
+                        assessed: int = 1) -> List[str]:
+        """Collect de-duplicated follow-up suggestions from matched patterns.
+
+        When nothing was assessed there is no clinical follow-up to give; the
+        follow-up is to fix the extraction.
+        """
+        if assessed == 0:
+            return [
+                "Verify the source document is legible and re-run extraction",
+                "Do not interpret this report clinically until values are extracted",
+            ]
         out: List[str] = []
         seen = set()
         for p in patterns:
@@ -214,10 +237,34 @@ class DiagnosisAgent:
 
     @staticmethod
     def _build_summary(patterns: List[ClinicalPattern], urgent: List[str],
-                       abnormal: List[AbnormalValue]) -> str:
-        """Compose a 2-3 sentence plain-English summary for the doctor."""
+                       abnormal: List[AbnormalValue],
+                       assessed: int = 1, unevaluated: int = 0) -> str:
+        """Compose a 2-3 sentence plain-English summary for the doctor.
+
+        ``assessed`` is the number of values actually compared against a
+        reference range. It separates the two cases that must never share a
+        message: values were reviewed and were all normal, versus nothing was
+        reviewed at all. Reporting the second as "within normal limits" turns a
+        failed extraction into a clean bill of health.
+        """
+        if assessed == 0:
+            detail = (
+                f"{unevaluated} value(s) were detected but none could be evaluated"
+                if unevaluated
+                else "no laboratory values could be extracted"
+            )
+            return (
+                f"NOT ASSESSED — {detail}, so nothing was reviewed. This is not a "
+                "normal result. Check that the document is legible and re-run "
+                "extraction before drawing any clinical conclusion."
+            )
+        caveat = (
+            f" {unevaluated} further value(s) could not be evaluated and were "
+            "excluded from this assessment." if unevaluated else ""
+        )
         if not abnormal:
-            return "All reviewed laboratory values are within normal limits."
+            return ("All reviewed laboratory values are within normal limits."
+                    + caveat)
         parts = [f"{len(abnormal)} abnormal liver-function value(s) identified"]
         if patterns:
             names = ", ".join(p.pattern for p in patterns)
@@ -227,7 +274,7 @@ class DiagnosisAgent:
         if urgent:
             summary += (" URGENT: " + "; ".join(urgent) +
                         " require prompt clinical attention.")
-        return summary
+        return summary + caveat
 
 
 def _parse_json_object(raw: str) -> Optional[Dict[str, Any]]:
