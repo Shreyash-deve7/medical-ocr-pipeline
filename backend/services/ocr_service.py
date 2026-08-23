@@ -37,12 +37,19 @@ class OCRProvider(ABC):
 
 
 class PaddleOCRProviderWrapper(OCRProvider):
-    """MedVault wrapper around the PaddleOCR GPU backend for printed reports."""
+    """MedVault wrapper around the PaddleOCR backend for printed reports.
+
+    Text extraction runs through ``backend.ocr.engines`` so the model lives in
+    exactly one cache process-wide (the registry) instead of being loaded a
+    second time here. Structured extraction still uses the legacy provider,
+    which owns the medical-rules heuristics.
+    """
     def __init__(self, use_gpu: bool = True, lang: str = "en", use_angle_cls: bool = True):
         from backend.ocr.providers.paddle_provider import PaddleOCRProvider
         self._provider = PaddleOCRProvider(use_gpu=use_gpu, lang=lang, use_angle_cls=use_angle_cls)
     def extract_text(self, filepath: str, filetype: str) -> str:  # pragma: no cover - GPU/OCR runtime
-        return self._provider.extract_text(filepath, filetype)
+        from backend.ocr.engines import get_engine
+        return get_engine().extract_text(filepath).text
 
     def extract_structured(self, filepath: str, filetype: str) -> list[dict]:  # pragma: no cover - GPU/OCR runtime
         return self._provider.extract_structured(filepath, filetype)

@@ -3,13 +3,14 @@
 Wires the application:
   * ``CORSMiddleware`` so the Vite dev server (http://localhost:3001) and the
     production SPA bundle can call the API.
-  * All seven routers from ``backend/routes/`` via ``app.include_router``.
+  * All routers from ``backend/routes/`` via ``app.include_router``.
   * A ``lifespan`` hook that initialises the SQLite schema (``init_db``),
     seeds a default test patient (exposed as the module global
     ``DEFAULT_PATIENT_ID`` which ``reports_routes._default_patient_id`` imports),
-    ensures the uploads directory exists, and kicks off background GPU model
+    ensures the uploads directory exists, kicks off background GPU model
     preloading so the GPU status panel flips to "loaded" without blocking
-    startup.
+    startup, and warms the shared OCR engine (``MEDVAULT_SKIP_OCR_WARMUP=1``
+    to skip).
 
 Run with:  uvicorn backend.main:app --host 0.0.0.0 --port 3000 --reload
 """
@@ -79,7 +80,29 @@ async def lifespan(app: FastAPI):
     print(f"[startup] Default patient id = {DEFAULT_PATIENT_ID}")
     # 3. Uploads directory
     settings.upload_dir.mkdir(parents=True, exist_ok=True)
-    # 4. Background GPU preload (non-blocking; panel polls /api/gpu/status)
+    # 4. OCR engine warmup — builds the shared PaddleOCR model so the first
+    #    /api/ocr request does not pay the cold-load latency. Set
+    #    MEDVAULT_SKIP_OCR_WARMUP=1 to start instantly (model loads lazily).
+    #
+    #    This runs BEFORE the GPU preload below and is deliberately blocking:
+    #    PaddleX asserts that ``paddle`` is not imported by another thread while
+    #    it is importing itself, so letting the preload thread race the
+    #    paddleocr import makes warmup fail with a confusing PaddleX error.
+    if os.environ.get("MEDVAULT_SKIP_OCR_WARMUP") != "1":
+        try:
+            from backend.ocr.engines import status as ocr_status, warmup as ocr_warmup
+            if ocr_warmup():
+                # flush=True: stdout is block-buffered when uvicorn's output is
+                # piped, so without it these lines never reach the startup log.
+                print(f"[startup] OCR warmup complete: {ocr_status()['loaded']}", flush=True)
+            else:
+                print("[startup] OCR warmup did not load a model (see logs); "
+                      "the first request will retry", flush=True)
+        except Exception as e:  # OCR optional at boot — never block startup on it
+            print(f"[startup] OCR warmup skipped: {e}", flush=True)
+    else:
+        print("[startup] OCR warmup skipped (MEDVAULT_SKIP_OCR_WARMUP=1)", flush=True)
+    # 5. Background GPU preload (non-blocking; panel polls /api/gpu/status)
     if os.environ.get("MEDVAULT_SKIP_GPU_PRELOAD") != "1":
         try:
             from gpu_manager import preload_models
@@ -111,6 +134,7 @@ from routes.admin_routes import router as admin_router  # noqa: E402
 from routes.auth_routes import router as auth_router  # noqa: E402
 from routes.doctor_routes import router as doctor_router  # noqa: E402
 from routes.evaluation_routes import router as evaluation_router  # noqa: E402
+from routes.ocr_routes import router as ocr_router  # noqa: E402
 from routes.patient_routes import router as patient_router  # noqa: E402
 from routes.pipeline_routes import router as pipeline_router  # noqa: E402
 from routes.reports_routes import router as reports_router  # noqa: E402
@@ -122,6 +146,7 @@ app.include_router(reports_router)
 app.include_router(pipeline_router)
 app.include_router(evaluation_router)
 app.include_router(admin_router)
+app.include_router(ocr_router)
 
 
 @app.get("/")

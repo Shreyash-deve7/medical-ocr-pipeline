@@ -1,0 +1,31 @@
+# ============================================================================
+# MedVault Hepatology OCR Pipeline — Dependency Constraints
+# ============================================================================
+# Python : 3.12.x
+# CUDA   : 12.9
+# GPU    : NVIDIA RTX 5060 (or compatible)
+#
+# (see setup_env.ps1) because PyPI does not yet ship a CUDA 12.9 build.
+# All other packages are pinned to versions known to work with the above.
+# ============================================================================
+
+fastapi>=0.111.0
+uvicorn[standard]>=0.30.0
+sqlalchemy>=2.0.0
+python-multipart>=0.0.9
+pillow>=10.3.0
+torch>=2.3.0
+transformers>=4.41.0
+bitsandbytes>=0.43.0
+accelerate>=0.27.0
+pytest>=8.2.0
+python-dotenv>=1.0.0
+paddlepaddle
+paddleocr
+
+# Imported by backend/main.py's router chain (config.py, auth.py,
+# services/ocr_service.py); without these `uvicorn backend.main:app` fails to
+# import before it ever reaches a route.
+pydantic-settings>=2.0.0
+loguru>=0.7.0
+python-jose[cryptography]>=3.3.0
