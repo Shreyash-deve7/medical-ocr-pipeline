@@ -343,7 +343,11 @@ class ExtractionAgent:
 
     @staticmethod
     def _load_medical_rules() -> Dict[str, Any]:
-        path = os.path.join(os.path.dirname(__file__), "..", "backend", "medical_rules.json")
+        # This file lives in backend/agents/, so the rules file one level up is
+        # backend/medical_rules.json. The path used to append "backend" as well,
+        # resolving to backend/backend/ — which does not exist, so the rules
+        # never loaded and heuristic extraction silently produced zero results.
+        path = os.path.join(os.path.dirname(__file__), "..", "medical_rules.json")
         try:
             with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)
