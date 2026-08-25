@@ -90,3 +90,7 @@ frontend/ui-audit-screenshots/
 
 # Temporary test outputs
 result.json
+
+# Exported Docker images (hundreds of MB — ship these out of band, not in git)
+*.tar.gz
+medvault-ocr-*.tar

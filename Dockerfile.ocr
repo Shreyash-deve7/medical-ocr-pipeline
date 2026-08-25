@@ -1,0 +1,73 @@
+# ============================================================================
+# MedVault OCR API — CPU-only image
+# ----------------------------------------------------------------------------
+#   docker build -f Dockerfile.ocr -t medvault-ocr:1.0 .
+#   docker run --rm -p 3000:3000 medvault-ocr:1.0
+#
+#   GET  http://localhost:3000/api/ocr/status
+#   POST http://localhost:3000/api/ocr        (multipart: file=@report.png)
+#   GET  http://localhost:3000/docs
+#
+# Builds natively for the host architecture — no --platform needed on Apple
+# Silicon. Separate from the repo's original Dockerfile, which builds the
+# frontend and installs the GPU/2.x stack.
+# ============================================================================
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+# libgl1 + libglib2.0-0 are needed by opencv, libgomp1 by paddle's OpenMP
+# runtime, curl by the healthcheck below.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgl1 \
+        libglib2.0-0 \
+        libgomp1 \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Dependencies first, in their own layer: application edits below this line
+# never invalidate the (slow) install.
+COPY requirements-docker.txt ./
+RUN pip install --no-cache-dir -r requirements-docker.txt
+
+ENV OCR_DEVICE=cpu \
+    OCR_LANG=en \
+    OCR_ENGINE=paddle \
+    OCR_MAX_SIDE=2000 \
+    MEDVAULT_SKIP_GPU_PRELOAD=1
+
+# Bake the detection and recognition models into the image. Without this the
+# first request downloads ~100 MB from the model host, so the container would
+# need outbound internet and the first OCR call would take tens of seconds.
+# Flags match PaddleEngine.load() so the same model directories are fetched.
+RUN python -c "\
+from paddleocr import PaddleOCR; \
+PaddleOCR(device='cpu', lang='en', \
+          use_doc_orientation_classify=False, \
+          use_doc_unwarping=False, \
+          use_textline_orientation=False)" \
+    && ls /root/.paddlex/official_models
+
+# Models are present from here on, so skip the startup connectivity probe —
+# this is what lets the container run with no network at all.
+ENV PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
+
+# Copied as a package, not flattened: backend/routes/ocr_routes.py and
+# backend/main.py both import `backend.ocr.engines`, which only resolves if
+# /app/backend stays a package directory under the working directory.
+COPY backend/ ./backend/
+
+EXPOSE 3000
+
+# start-period covers model warmup at startup.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:3000/api/ocr/status || exit 1
+
+# backend.main:app, not main:app — the app must be imported through the
+# `backend` package for the absolute imports inside it to resolve.
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "3000"]

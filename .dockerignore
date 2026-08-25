@@ -1,0 +1,74 @@
+# ============================================================================
+# Build-context exclusions for Dockerfile.ocr
+# ----------------------------------------------------------------------------
+# The context is sent to the daemon before the first instruction runs, so
+# anything not needed inside the image is excluded here. venv/ alone is 1.7 GB
+# and 51k files.
+# ============================================================================
+
+# ── Virtualenvs ─────────────────────────────────────────────────────────────
+venv/
+.venv/
+ocr_env/
+surya_env/
+
+# ── Frontend (not built or served by this image) ────────────────────────────
+frontend/node_modules/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
+frontend/ui-audit-screenshots/
+
+# ── Python bytecode / tooling caches ────────────────────────────────────────
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# ── VCS ─────────────────────────────────────────────────────────────────────
+.git/
+.gitignore
+.github/
+.gitmodules
+
+# ── Not needed at runtime ───────────────────────────────────────────────────
+tests/
+notebooks/
+eval_reports/
+evaluation/
+sdlc_sim/
+memories/
+PLAN/
+AGENTS/
+image_testing/
+scripts/
+extern/
+
+# ── Runtime state / data ────────────────────────────────────────────────────
+uploads/
+backend/uploads/
+*.db
+*.db-shm
+*.db-wal
+*.log
+run_output.txt
+
+# ── Scratch / dev-only files ────────────────────────────────────────────────
+check_bug.py
+fix_indent.py
+fix_usage.py
+result.json
+*.ipynb
+
+# ── Secrets ─────────────────────────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+
+# ── OS noise ────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db

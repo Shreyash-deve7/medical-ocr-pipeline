@@ -1,0 +1,67 @@
+# ============================================================================
+# MedVault OCR — CPU-only container dependencies (Dockerfile.ocr)
+# ----------------------------------------------------------------------------
+# Slim set for serving the OCR API. Everything here is reachable from
+# `backend.main:app`; nothing here pulls a GPU runtime.
+# ============================================================================
+
+# ── Web layer ───────────────────────────────────────────────────────────────
+fastapi>=0.111.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+pydantic>=2.7.0
+pydantic-settings>=2.0.0
+
+# ── Storage / auth ──────────────────────────────────────────────────────────
+sqlalchemy>=2.0.0
+aiosqlite>=0.20.0
+passlib[bcrypt]>=1.7.4
+python-jose[cryptography]>=3.3.0
+
+# ── OCR engine (CPU build) ──────────────────────────────────────────────────
+# paddlepaddle is pinned to 3.2.2, NOT 3.3.1: releases 3.3.0 and 3.3.1 ship no
+# linux aarch64 wheel (macOS arm64, manylinux x86_64 and win_amd64 only), so
+# 3.3.x cannot be installed in a native arm64 Linux image at all. 3.2.2 is the
+# newest release with a manylinux2014_aarch64 wheel and is the same 3.x API the
+# engine layer targets — PaddleOCR(device=), .predict(), and results read from
+# rec_texts / rec_scores / rec_polys.
+paddlepaddle==3.2.2
+paddleocr==3.7.0
+pillow>=10.3.0
+# opencv arrives transitively via paddlex[ocr-core]; backend/ocr/* imports cv2.
+
+# ── Document parsing ────────────────────────────────────────────────────────
+beautifulsoup4>=4.12.0
+lxml>=5.0.0
+PyMuPDF>=1.24.0
+deskew>=1.5.0
+
+# ── Utilities ───────────────────────────────────────────────────────────────
+loguru>=0.7.0
+python-dotenv>=1.0.0
+google-generativeai>=0.7.0
+jiwer>=3.0.0
+
+# ============================================================================
+# DELIBERATELY EXCLUDED
+# ----------------------------------------------------------------------------
+# paddlepaddle-gpu  CUDA build. This image is CPU-only, and no CUDA wheel
+#                   exists for arm64 in any case.
+#
+# torch             Only a top-level import in backend/qwen_vl_server.py, which
+# torchvision       is a standalone microservice with its own FastAPI app and is
+# transformers      imported by nothing in the backend.main:app chain (verified
+# bitsandbytes      by grep across backend/). The handwritten OCR path it backs
+# accelerate        requires CUDA and has CPU fallback disabled, so it could not
+# qwen-vl-utils     run in this image regardless.
+#
+#                   Dropping these takes the image from roughly 8 GB to under
+#                   3 GB. To add the handwritten path back, this container is
+#                   the wrong home for it — run qwen_vl_server.py on a GPU host
+#                   and point QWEN_VL_SERVER_URL at it.
+#
+# NOTE: aiosqlite and passlib[bcrypt] are listed above because they were
+# requested, but nothing under backend/ currently imports either — database.py
+# uses the stdlib sqlite3 driver and auth.py hashes with hashlib. They are safe
+# to drop if the image needs to get smaller.
+# ============================================================================
